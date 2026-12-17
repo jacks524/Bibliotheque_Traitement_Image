@@ -64,6 +64,48 @@ function Valeur({ cle, v }) {
     )
   }
   if (cle === 'code') return <code className="freeman">{v || '(aucun contour)'}</code>
+  if (Array.isArray(v) && Array.isArray(v[0])) {
+    // matrice (co-occurrence) : intensite de la case proportionnelle a la valeur
+    const m = Math.max(1, ...v.flat())
+    return (
+      <div className="matrice-defile">
+        <table className="matrice">
+          <thead><tr><th>i \ j</th>{v[0].map((_, j) => <th key={j}>{j}</th>)}</tr></thead>
+          <tbody>
+            {v.map((ligne, i) => (
+              <tr key={i}>
+                <th>{i}</th>
+                {ligne.map((n, j) => (
+                  <td key={j} title={`P(${i}, ${j}) = ${n}`}
+                    style={{ background: n ? `rgba(213, 81, 129, ${0.12 + (0.75 * n) / m})` : undefined }}>
+                    {n}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
+  if (Array.isArray(v) && v.length && typeof v[0] === 'object') {
+    const cols = Object.keys(v[0])
+    return (
+      <div className="matrice-defile">
+        <table className="stats compact">
+          <thead><tr>{cols.map((c) => <th key={c}>{joli(c)}</th>)}</tr></thead>
+          <tbody>
+            {v.map((o, i) => (
+              <tr key={i}>
+                {cols.map((c) => <td key={c}>{typeof o[c] === 'number' ? nf.format(o[c]) : o[c]}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
+  if (Array.isArray(v) && v.length === 0) return <span className="discret">aucun</span>
   if (Array.isArray(v)) return <span className="liste">{v.map((x) => nf.format(x)).join(' · ')}</span>
   if (typeof v === 'number') return <strong>{nf.format(v)}</strong>
   return <strong>{String(v)}</strong>
@@ -80,7 +122,7 @@ export default function Infos({ resultat }) {
           <h3>Résultats de l'algorithme</h3>
           <dl className="kv">
             {infos.map(([k, v]) => (
-              <div key={k} className={['code', 'droites', 'directions'].includes(k) ? 'large' : ''}>
+              <div key={k} className={['code', 'droites', 'directions'].includes(k) || (Array.isArray(v) && v.length && typeof v[0] === 'object') ? 'large' : ''}>
                 <dt>{joli(k)}</dt>
                 <dd><Valeur cle={k} v={v} /></dd>
               </div>

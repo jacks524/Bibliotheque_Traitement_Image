@@ -50,6 +50,7 @@ export default function Parametres({ definitions, valeurs, onChange }) {
     <div className="params">
       {definitions.map((d) => {
         const v = valeurs[d.cle] ?? d.defaut
+        if (d.type === 'cache') return null   // valeur reglee par clic sur l'image
         if (d.type === 'curseur')
           return (
             <label key={d.cle} className="param">

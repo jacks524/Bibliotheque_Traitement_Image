@@ -264,6 +264,12 @@ export default function App() {
                     {germes.length > 0 && <button className="mini" onClick={() => setGermes([])}>Effacer les germes</button>}
                   </div>
                 )}
+                {operation.clic === 'reference' && (
+                  <div className="aide-clic">
+                    <span>🎯 Cliquez sur l'image d'entrée pour choisir la texture de référence.</span>
+                    <span className="discret">{params.refy >= 0 ? `Référence : (x ${params.refx}, y ${params.refy})` : 'Par défaut : centre de l\'image'}</span>
+                  </div>
+                )}
                 {operation.clic === 'notch' && (
                   <div className="aide-clic">🎯 Cliquez sur un pic lumineux du spectre filtré pour placer le filtre.</div>
                 )}
@@ -323,8 +329,12 @@ export default function App() {
                     <div className="panneau">
                       <div className="panneau-titre"><span className="puce" style={{ background: COULEUR_ENTREE }} />Entrée</div>
                       <CanvasImage image={entree} hauteurMax={HAUTEUR_IMAGE}
-                        onPixelClick={operation.clic === 'germes' ? (p) => setGermes((g) => [...g, p]) : undefined}
-                        marqueurs={operation.clic === 'germes' ? germes : []} />
+                        onPixelClick={operation.clic === 'germes' ? (p) => setGermes((g) => [...g, p])
+                          : operation.clic === 'reference' ? (p) => majParams({ ...params, refy: p.y, refx: p.x })
+                          : undefined}
+                        marqueurs={operation.clic === 'germes' ? germes
+                          : operation.clic === 'reference' && params.refy >= 0 ? [{ x: Number(params.refx), y: Number(params.refy), label: '★' }]
+                          : []} />
                     </div>
                     <div className="panneau">
                       <div className="panneau-titre">

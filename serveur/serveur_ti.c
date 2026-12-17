@@ -802,6 +802,310 @@ static int traiter_op(const char *op, const char *q, int M, int N,
         return 1;
     }
 
+    /* ---------------- Chapitre 8 : texture ---------------- */
+    if (OP("stats_texture")) {
+        TiStatsTexture st;
+        ti_stats_premier_ordre(M, N, A, &st);
+        memcpy(R, A, taille);
+        info_nombre(s, "moyenne", st.moyenne);
+        info_nombre(s, "variance", st.variance);
+        info_nombre(s, "ecart_type", st.ecart_type);
+        info_nombre(s, "skewness_mu3", st.skewness);
+        info_nombre(s, "kurtosis_mu4", st.kurtosis);
+        info_nombre(s, "skewness_normalise", st.skewness_norm);
+        info_nombre(s, "kurtosis_normalise", st.kurtosis_norm);
+        info_nombre(s, "rugosite", st.rugosite);
+        info_nombre(s, "uniformite", st.uniformite);
+        info_nombre(s, "entropie_bits", st.entropie);
+        return 1;
+    }
+    if (OP("carte_texture")) {
+        int mesure = param_entier(q, "mesure", TI_TEX_VARIANCE);
+        int t = param_entier(q, "taille", 15);
+        if (t < 3 || t > 41) ECHEC("Taille de fenetre entre 3 et 41");
+        if (ti_carte_texture(M, N, A, R, t, mesure) != 0) ECHEC("memoire insuffisante");
+        return 1;
+    }
+    if (OP("chi2_carte")) {
+        int t = param_entier(q, "taille", 15), K = param_entier(q, "classes", 16);
+        if (t < 3 || t > 61) ECHEC("Taille de fenetre entre 3 et 61");
+        int ry = param_entier(q, "refy", M / 2), rx = param_entier(q, "refx", N / 2);
+        if (ry < 0 || rx < 0) { ry = M / 2; rx = N / 2; }   /* -1 = centre */
+        if (ry >= M) ry = M - 1;
+        if (rx >= N) rx = N - 1;
+        if (ti_carte_chi2(M, N, A, R, ry, rx, t, K) != 0) ECHEC("memoire insuffisante");
+        info_nombre(s, "reference_y", ry);
+        info_nombre(s, "reference_x", rx);
+        return 1;
+    }
+    if (OP("comparer_textures")) {
+        if (!B) ECHEC("Cette operation demande une seconde image");
+        int K = param_entier(q, "classes", 32);
+        if (K < 2 || K > 256) ECHEC("Nombre de classes entre 2 et 256");
+        double *ha = (double *)calloc((size_t)K, sizeof(double));
+        double *hb = (double *)calloc((size_t)K, sizeof(double));
+        if (!ha || !hb) { free(ha); free(hb); ECHEC("memoire insuffisante"); }
+        for (int y = 0; y < M; ++y)
+            for (int x = 0; x < N; ++x) {
+                ha[A[y][x] * K / 256] += 1.0 / (double)taille;
+                hb[B[y][x] * K / 256] += 1.0 / (double)taille;
+            }
+        double chi2 = ti_distance_chi2(K, ha, hb);
+        free(ha);
+        free(hb);
+        double va[TI_NB_CARACTERISTIQUES], vb[TI_NB_CARACTERISTIQUES];
+        ti_vecteur_texture(M, N, A, va);
+        ti_vecteur_texture(M, N, B, vb);
+        for (int y = 0; y < M; ++y)               /* A | B cote a cote */
+            for (int x = 0; x < N; ++x)
+                R[y][x] = (x < N / 2) ? A[y][x] : B[y][x];
+        const char *noms[TI_NB_CARACTERISTIQUES] = {"moyenne", "ecart-type", "skewness",
+            "kurtosis", "entropie", "energie", "inertie", "MDI"};
+        Tampon j = {0};
+        tp_texte(&j, "[");
+        for (int i = 0; i < TI_NB_CARACTERISTIQUES; ++i)
+            tp_format(&j, "%s{\"caracteristique\":\"%s\",\"A\":%.6g,\"B\":%.6g}",
+                      i ? "," : "", noms[i], va[i], vb[i]);
+        tp_texte(&j, "]");
+        info_nombre(s, "distance_chi2", chi2);
+        info_nombre(s, "distance_euclidienne", ti_distance_vecteurs(TI_NB_CARACTERISTIQUES, va, vb));
+        info_json(s, "vecteurs", j.d);
+        tp_liberer(&j);
+        return 1;
+    }
+    if (OP("cooccurrence")) {
+        int Ng = param_entier(q, "niveaux", 8), d = param_entier(q, "distance", 1);
+        int angle = param_entier(q, "angle", 0);
+        if (Ng < 2 || Ng > 64) ECHEC("Nombre de niveaux entre 2 et 64");
+        if (d < 1 || d > 20) ECHEC("Distance entre 1 et 20");
+        double (*P)[Ng] = TI_ALLOUER(double, Ng, Ng);
+        if (!P) ECHEC("memoire insuffisante");
+        int couples = ti_cooccurrence(M, N, A, Ng, 1, d, angle, P);
+        TiHaralick h;
+        ti_haralick(Ng, P, &h);
+        for (int y = 0; y < M; ++y)               /* image quantifiee sur Ng niveaux */
+            for (int x = 0; x < N; ++x)
+                R[y][x] = (unsigned char)((A[y][x] * Ng / 256) * 255 / (Ng - 1));
+        unsigned char (*V)[Ng] = (unsigned char (*)[Ng])sortie_image2(s, Ng, Ng,
+            "Matrice de co-occurrence (i en ligne, j en colonne)");
+        if (!V) { free(P); ECHEC("memoire insuffisante"); }
+        ti_cooccurrence_image(Ng, P, V);
+        info_nombre(s, "couples", couples);
+        info_nombre(s, "moyenne", h.moyenne);
+        info_nombre(s, "variance", h.variance);
+        info_nombre(s, "energie", h.energie);
+        info_nombre(s, "inertie_contraste", h.inertie);
+        info_nombre(s, "entropie_bits", h.entropie);
+        info_nombre(s, "moment_differentiel_inverse", h.mdi);
+        if (Ng <= 16) {                           /* nombres de couples bruts */
+            Tampon j = {0};
+            tp_texte(&j, "[");
+            for (int i = 0; i < Ng; ++i) {
+                tp_texte(&j, i ? ",[" : "[");
+                for (int k = 0; k < Ng; ++k)
+                    tp_format(&j, "%s%.0f", k ? "," : "", P[i][k] * couples);
+                tp_texte(&j, "]");
+            }
+            tp_texte(&j, "]");
+            info_json(s, "matrice", j.d);
+            tp_liberer(&j);
+        }
+        free(P);
+        return 1;
+    }
+    if (OP("carte_haralick")) {
+        int t = param_entier(q, "taille", 11);
+        if (t < 3 || t > 31) ECHEC("Taille de fenetre entre 3 et 31");
+        if (ti_carte_haralick(M, N, A, R, t, param_entier(q, "niveaux", 8),
+                              param_entier(q, "distance", 1), param_entier(q, "angle", 0),
+                              param_entier(q, "mesure", TI_HAR_INERTIE)) != 0)
+            ECHEC("memoire insuffisante");
+        return 1;
+    }
+    if (OP("gabor")) {
+        double sigma = param_reel(q, "sigma", 3.0), lambda = param_reel(q, "lambda", 8.0);
+        double theta = param_reel(q, "theta", 0.0);
+        if (sigma < 0.5 || sigma > 6.5) ECHEC("Sigma entre 0.5 et 6.5");
+        if (lambda < 2.0) ECHEC("Longueur d'onde >= 2 pixels");
+        double moy = 0.0, ec = 0.0;
+        if (ti_filtre_gabor(M, N, A, R, sigma, lambda, theta,
+                            param_entier(q, "affichage", TI_GABOR_NORME2), &moy, &ec) != 0)
+            ECHEC("memoire insuffisante");
+        int K = 2 * ti_gabor_rayon(sigma) + 1;
+        unsigned char (*G)[K] = (unsigned char (*)[K])sortie_image2(s, K, K,
+            "Noyau de Gabor (partie reelle, gris = 0)");
+        if (G) ti_noyau_gabor_image(K, sigma, lambda, theta, 0, G);
+        info_nombre(s, "taille_noyau", K);
+        info_nombre(s, "frequence", 1.0 / lambda);
+        info_nombre(s, "moyenne_norme2", moy);
+        info_nombre(s, "ecart_type_norme2", ec);
+        return 1;
+    }
+    if (OP("banque_gabor")) {
+        int nbo = param_entier(q, "orientations", 4);
+        double lambda = param_reel(q, "lambda", 8.0);
+        if (nbo < 1 || nbo > 8) ECHEC("Orientations entre 1 et 8");
+        if (lambda < 2.0 || lambda > 32.0) ECHEC("Longueur d'onde entre 2 et 32");
+        const double echelles[2] = {lambda, 2.0 * lambda};
+        double (*S)[N] = TI_ALLOUER(double, M, N);
+        if (!S) ECHEC("memoire insuffisante");
+        for (size_t i = 0; i < taille; ++i) ((double *)S)[i] = 0.0;
+        Tampon j = {0};
+        tp_texte(&j, "[");
+        int premier = 1;
+        for (int e = 0; e < 2; ++e)
+            for (int o = 0; o < nbo; ++o) {
+                double th = 180.0 * o / nbo, lam = echelles[e];
+                double sig = 0.56 * lam;          /* largeur de bande ~ 1 octave */
+                if (sig > 6.5) sig = 6.5;
+                double moy = 0.0, ec = 0.0;
+                if (ti_filtre_gabor(M, N, A, T1, sig, lam, th, TI_GABOR_NORME2, &moy, &ec) != 0) {
+                    free(S);
+                    tp_liberer(&j);
+                    ECHEC("memoire insuffisante");
+                }
+                for (int y = 0; y < M; ++y)       /* energie cumulee */
+                    for (int x = 0; x < N; ++x) S[y][x] += T1[y][x];
+                tp_format(&j, "%s{\"lambda\":%.3g,\"theta\":%.4g,\"moyenne\":%.6g,\"ecart_type\":%.6g}",
+                          premier ? "" : ",", lam, th, moy, ec);
+                premier = 0;
+            }
+        tp_texte(&j, "]");
+        ti_normaliser_reels(M, N, S, R);
+        free(S);
+        info_nombre(s, "filtres", 2 * nbo);
+        info_json(s, "vecteur", j.d);
+        tp_liberer(&j);
+        return 1;
+    }
+    if (OP("pyramide")) {
+        int niveaux = param_entier(q, "niveaux", 2), lisser = param_entier(q, "lisser", 1);
+        if (niveaux < 1 || niveaux > 6) ECHEC("Niveaux entre 1 et 6");
+        int h = M, w = N;
+        memcpy(T1, A, taille);
+        for (int k = 0; k < niveaux; ++k) {
+            if (h / 2 < 1 || w / 2 < 1) break;
+            unsigned char (*X)[w] = (unsigned char (*)[w])T1;
+            unsigned char (*Y)[w / 2] = (unsigned char (*)[w / 2])T2;
+            if (ti_reduction_moitie(h, w, X, h / 2, w / 2, Y, lisser) != 0)
+                ECHEC("memoire insuffisante");
+            h /= 2;
+            w /= 2;
+            memcpy(T1, T2, (size_t)h * w);
+        }
+        unsigned char (*X)[w] = (unsigned char (*)[w])T1;
+        if (param_entier(q, "agrandir", 1)) {     /* retour a la taille d'origine (PPV) */
+            for (int y = 0; y < M; ++y)
+                for (int x = 0; x < N; ++x) {
+                    int yy = y * h / M, xx = x * w / N;
+                    R[y][x] = X[yy][xx];
+                }
+        } else {
+            unsigned char (*Z)[w] = (unsigned char (*)[w])sortie_image(s, h, w);
+            if (!Z) ECHEC("memoire insuffisante");
+            memcpy(Z, X, (size_t)h * w);
+        }
+        info_nombre(s, "largeur_reduite", w);
+        info_nombre(s, "hauteur_reduite", h);
+        return 1;
+    }
+    if (OP("synthese_texture")) {
+        int Mo = param_entier(q, "hauteur_sortie", 256), No = param_entier(q, "largeur_sortie", 256);
+        int bloc = param_entier(q, "bloc", 32), rec = param_entier(q, "recouvrement", 6);
+        int methode = param_entier(q, "methode", TI_SYNTH_QUILTING);
+        if (Mo < 8 || No < 8 || Mo > 1024 || No > 1024) ECHEC("Taille de sortie entre 8 et 1024");
+        if (bloc < 4 || bloc > 128) ECHEC("Taille de bloc entre 4 et 128");
+        if (bloc > M || bloc > N) ECHEC("Le bloc doit etre plus petit que l'echantillon");
+        unsigned char (*Z)[No] = (unsigned char (*)[No])sortie_image(s, Mo, No);
+        if (!Z) ECHEC("memoire insuffisante");
+        if (ti_synthese_texture(M, N, A, Mo, No, Z, bloc, rec, methode,
+                                (unsigned int)param_entier(q, "graine", 1)) != 0)
+            ECHEC("memoire insuffisante");
+        info_texte(s, "methode", methode == 0 ? "repetition" : methode == 1 ? "blocs aleatoires"
+                                                                      : "image quilting");
+        return 1;
+    }
+
+    /* ---------------- Chaine complete ---------------- */
+    if (OP("remplir_trous")) {
+        ti_binariser(M, N, A, T1, seuilBin, inverser);
+        if (ti_remplir_trous(M, N, T1, R) != 0) ECHEC("memoire insuffisante");
+        return 1;
+    }
+    if (OP("petits_objets")) {
+        ti_binariser(M, N, A, T1, seuilBin, inverser);
+        int n = ti_supprimer_petits_objets(M, N, T1, R, param_entier(q, "aire_min", 50), connexite);
+        if (n < 0) ECHEC("memoire insuffisante");
+        info_nombre(s, "objets_conserves", n);
+        return 1;
+    }
+    if (OP("chaine_complete")) {
+        TiParamsChaine p;
+        p.debruitage = param_entier(q, "debruitage", 1);
+        p.contraste = param_entier(q, "contraste", 1);
+        p.segmentation = param_entier(q, "segmentation", 0);
+        p.seuil = param_entier(q, "seuil", 128);
+        p.inverser = inverser;
+        p.ouverture = param_entier(q, "ouverture", 1);
+        p.fermeture = param_entier(q, "fermeture", 1);
+        p.remplir = param_entier(q, "remplir", 1);
+        p.aire_min = param_entier(q, "aire_min", 30);
+        p.connexite = connexite;
+        if (p.ouverture < 0 || p.ouverture > 10 || p.fermeture < 0 || p.fermeture > 10)
+            ECHEC("Iterations morphologiques entre 0 et 10");
+        unsigned char (*Seg)[N] = TI_ALLOUER(unsigned char, M, N);
+        unsigned char (*Net)[N] = TI_ALLOUER(unsigned char, M, N);
+        if (!Seg || !Net) { free(Seg); free(Net); ECHEC("memoire insuffisante"); }
+        int seuil = 0;
+        int n = ti_chaine_complete(M, N, A, &p, T1, Seg, Net, T2, &seuil);
+        if (n < 0) { free(Seg); free(Net); ECHEC("memoire insuffisante"); }
+
+        int etape = param_entier(q, "etape", 4);
+        if (etape == 0) memcpy(R, T1, taille);
+        else if (etape == 1) memcpy(R, Seg, taille);
+        else if (etape == 2) memcpy(R, Net, taille);
+        else { memcpy(R, T2, taille); s->palette = "etiquettes"; }
+
+        enum { MAXO = 400 };
+        TiObjet *obj = (TiObjet *)malloc(sizeof(TiObjet) * MAXO);
+        unsigned char (*Bo)[N] = (unsigned char (*)[N])sortie_image2(s, M, N,
+            "Image pretraitee + boites englobantes");
+        if (obj && Bo) {
+            int K = ti_analyse_objets(M, N, Net, p.connexite, MAXO, obj);
+            for (size_t i = 0; i < taille; ++i)
+                ((unsigned char *)Bo)[i] = (unsigned char)(((unsigned char *)T1)[i] * 3 / 5);
+            Tampon j = {0};
+            tp_texte(&j, "[");
+            double aireTot = 0.0;
+            for (int k = 0; k < K && k < MAXO; ++k) {
+                TiObjet *o = &obj[k];
+                aireTot += o->aire;
+                ti_dessiner_rectangle(M, N, Bo, o->ymin, o->xmin, o->ymax, o->xmax, 255);
+                if (k < 60) {
+                    double circ = o->perimetre > 0 ? 4.0 * TI_PI * o->aire / ((double)o->perimetre * o->perimetre) : 0.0;
+                    tp_format(&j, "%s{\"objet\":%d,\"aire\":%d,\"perimetre\":%d,\"centre_y\":%.1f,"
+                              "\"centre_x\":%.1f,\"largeur\":%d,\"hauteur\":%d,\"compacite\":%.3f}",
+                              k ? "," : "", o->etiquette, o->aire, o->perimetre, o->cy, o->cx,
+                              o->xmax - o->xmin + 1, o->ymax - o->ymin + 1, circ > 1.0 ? 1.0 : circ);
+                }
+            }
+            tp_texte(&j, "]");
+            info_nombre(s, "objets", n);
+            info_nombre(s, "seuil", seuil);
+            info_nombre(s, "aire_moyenne", n > 0 ? aireTot / (K < MAXO ? K : MAXO) : 0.0);
+            info_nombre(s, "taux_de_couverture_pct", 100.0 * aireTot / (double)taille);
+            info_json(s, "liste_objets", j.d);
+            tp_liberer(&j);
+        } else {
+            info_nombre(s, "objets", n);
+            info_nombre(s, "seuil", seuil);
+        }
+        free(obj);
+        free(Seg);
+        free(Net);
+        return 1;
+    }
+
     ECHEC("Operation inconnue : %s", op);
 }
 
@@ -895,7 +1199,10 @@ static int recevoir_requete(socket_t s, Requete *rq)
     } else {
         rq->query[0] = '\0';
     }
-    snprintf(rq->chemin, sizeof rq->chemin, "%s", cible);
+    size_t lc = strlen(cible);                 /* copie tronquee si trop long */
+    if (lc >= sizeof rq->chemin) lc = sizeof rq->chemin - 1;
+    memcpy(rq->chemin, cible, lc);
+    rq->chemin[lc] = '\0';
 
     /* Content-Length (recherche insensible a la casse) */
     size_t longueur = 0;

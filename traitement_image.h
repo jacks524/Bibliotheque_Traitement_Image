@@ -2083,4 +2083,780 @@ static inline int ti_squelette(int M, int N, const unsigned char Image[M][N],
     return iterations;
 }
 
+/* =====================================================================
+ *  Chapitre 8 : texture
+ * ===================================================================== */
+
+/* --- (1) Statistiques du premier ordre (histogramme) --- */
+
+typedef struct {
+    double moyenne;        /* moment d'ordre 1                              */
+    double variance;       /* moment centre d'ordre 2                       */
+    double ecart_type;
+    double skewness;       /* moment centre d'ordre 3 (formule du cours)    */
+    double kurtosis;       /* moment centre d'ordre 4 (formule du cours)    */
+    double skewness_norm;  /* mu3 / sigma^3 (sans unite, ex. 0.25, -1.15)  */
+    double kurtosis_norm;  /* mu4 / sigma^4 - 3 (sans unite)                */
+    double rugosite;       /* R = 1 - 1 / (1 + sigma^2 / 255^2)             */
+    double uniformite;     /* U = somme p(i)^2                              */
+    double entropie;       /* e = - somme p(i) log2 p(i)                    */
+} TiStatsTexture;
+
+/* Statistiques calculees a partir d'un histogramme de 256 niveaux. */
+static inline void ti_stats_histogramme(const unsigned int H[256], TiStatsTexture *s)
+{
+    double n = 0.0, m = 0.0;
+    memset(s, 0, sizeof *s);
+    for (int i = 0; i < 256; ++i) { n += H[i]; m += (double)i * H[i]; }
+    if (n == 0.0) return;
+    m /= n;
+    double m2 = 0.0, m3 = 0.0, m4 = 0.0, u = 0.0, e = 0.0;
+    for (int i = 0; i < 256; ++i) {
+        if (!H[i]) continue;
+        double p = H[i] / n, d = i - m;
+        m2 += p * d * d;
+        m3 += p * d * d * d;
+        m4 += p * d * d * d * d;
+        u += p * p;
+        e -= p * log2(p);
+    }
+    s->moyenne = m;
+    s->variance = m2;
+    s->ecart_type = sqrt(m2);
+    s->skewness = m3;
+    s->kurtosis = m4;
+    s->skewness_norm = (m2 > 0.0) ? m3 / pow(m2, 1.5) : 0.0;
+    s->kurtosis_norm = (m2 > 0.0) ? m4 / (m2 * m2) - 3.0 : 0.0;
+    s->rugosite = 1.0 - 1.0 / (1.0 + m2 / (255.0 * 255.0));
+    s->uniformite = u;
+    s->entropie = e;
+}
+
+static inline void ti_stats_premier_ordre(int M, int N,
+    const unsigned char Image[M][N], TiStatsTexture *s)
+{
+    unsigned int H[256];
+    ti_calcul_histogramme(M, N, Image, H);
+    ti_stats_histogramme(H, s);
+}
+
+enum {
+    TI_TEX_MOYENNE = 0, TI_TEX_VARIANCE = 1, TI_TEX_SKEWNESS = 2,
+    TI_TEX_KURTOSIS = 3, TI_TEX_ENTROPIE = 4, TI_TEX_UNIFORMITE = 5
+};
+
+/* Carte de texture locale : la mesure choisie est calculee dans une
+   fenetre taille x taille autour de chaque pixel, puis normalisee sur
+   [0,255]. Utile pour voir quelles zones ont la meme texture. */
+static inline int ti_carte_texture(int M, int N, const unsigned char Image[M][N],
+    unsigned char Resultat[M][N], int taille, int mesure)
+{
+    if (taille < 3) taille = 3;
+    if (taille % 2 == 0) taille++;
+    int r = taille / 2;
+    double (*C)[N] = TI_ALLOUER(double, M, N);
+    if (!C) return -1;
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x) {
+            unsigned int H[256] = {0};
+            for (int dy = -r; dy <= r; ++dy)
+                for (int dx = -r; dx <= r; ++dx) {
+                    int yy = y + dy, xx = x + dx;
+                    if (yy >= 0 && yy < M && xx >= 0 && xx < N) H[Image[yy][xx]]++;
+                }
+            TiStatsTexture s;
+            ti_stats_histogramme(H, &s);
+            double v;
+            switch (mesure) {
+            case TI_TEX_MOYENNE:    v = s.moyenne; break;
+            case TI_TEX_SKEWNESS:   v = s.skewness_norm; break;
+            case TI_TEX_KURTOSIS:   v = s.kurtosis_norm; break;
+            case TI_TEX_ENTROPIE:   v = s.entropie; break;
+            case TI_TEX_UNIFORMITE: v = s.uniformite; break;
+            default:                v = s.variance; break;
+            }
+            C[y][x] = v;
+        }
+    ti_normaliser_reels(M, N, C, Resultat);
+    free(C);
+    return 0;
+}
+
+/* --- Distance du Chi2 entre histogrammes normalises (K classes) ---
+   chi2(hi, hj) = 1/2 somme (hi(m) - hj(m))^2 / (hi(m) + hj(m)), dans [0,1]. */
+static inline double ti_distance_chi2(int K, const double h1[], const double h2[])
+{
+    double d = 0.0;
+    for (int m = 0; m < K; ++m) {
+        double s = h1[m] + h2[m];
+        if (s > 0.0) d += (h1[m] - h2[m]) * (h1[m] - h2[m]) / s;
+    }
+    return 0.5 * d;
+}
+
+/* Histogramme normalise a K classes d'une fenetre centree en (yc, xc). */
+static inline void ti_histogramme_fenetre(int M, int N, const unsigned char Image[M][N],
+    int yc, int xc, int taille, int K, double h[])
+{
+    int r = taille / 2;
+    double n = 0.0;
+    for (int m = 0; m < K; ++m) h[m] = 0.0;
+    for (int y = yc - r; y <= yc + r; ++y)
+        for (int x = xc - r; x <= xc + r; ++x)
+            if (y >= 0 && y < M && x >= 0 && x < N) {
+                h[Image[y][x] * K / 256] += 1.0;
+                n += 1.0;
+            }
+    if (n > 0.0)
+        for (int m = 0; m < K; ++m) h[m] /= n;
+}
+
+/* Carte de similarite : distance du Chi2 entre l'histogramme local de
+   chaque pixel et celui d'une fenetre de reference (refY, refX).
+   Noir = meme texture que la reference, blanc = texture differente. */
+static inline int ti_carte_chi2(int M, int N, const unsigned char Image[M][N],
+    unsigned char Resultat[M][N], int refY, int refX, int taille, int K)
+{
+    if (K < 2) K = 2;
+    if (K > 256) K = 256;
+    double *ref = (double *)malloc(sizeof(double) * (size_t)K);
+    double *h = (double *)malloc(sizeof(double) * (size_t)K);
+    if (!ref || !h) { free(ref); free(h); return -1; }
+    ti_histogramme_fenetre(M, N, Image, refY, refX, taille, K, ref);
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x) {
+            ti_histogramme_fenetre(M, N, Image, y, x, taille, K, h);
+            Resultat[y][x] = ti__borner(255.0 * ti_distance_chi2(K, ref, h));
+        }
+    free(ref);
+    free(h);
+    return 0;
+}
+
+/* --- (2) Matrices de co-occurrence (Haralick) ---
+   Directions du cours : 0 = vers la droite, 45 = diagonale vers le bas
+   a droite, 90 = vers le bas, 135 = diagonale vers le bas a gauche. */
+
+static inline void ti__decalage_cooccurrence(int angle, int d, int *dy, int *dx)
+{
+    switch (angle) {
+    case 45:  *dy = d; *dx = d;  break;
+    case 90:  *dy = d; *dx = 0;  break;
+    case 135: *dy = d; *dx = -d; break;
+    default:  *dy = 0; *dx = d;  break;
+    }
+}
+
+/* Matrice de co-occurrence Ng x Ng normalisee (somme = 1) pour une
+   distance et une direction. Si quantifier != 0, les niveaux 0..255
+   sont ramenes a Ng niveaux (I * Ng / 256) ; sinon l'image doit deja
+   contenir des niveaux dans [0, Ng-1]. Retourne le nombre de couples. */
+static inline int ti_cooccurrence(int M, int N, const unsigned char Image[M][N],
+    int Ng, int quantifier, int distance, int angle, double P[Ng][Ng])
+{
+    int dy, dx, total = 0;
+    ti__decalage_cooccurrence(angle, distance, &dy, &dx);
+    for (int i = 0; i < Ng; ++i)
+        for (int j = 0; j < Ng; ++j)
+            P[i][j] = 0.0;
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x) {
+            int y2 = y + dy, x2 = x + dx;
+            if (y2 < 0 || y2 >= M || x2 < 0 || x2 >= N) continue;
+            int a = quantifier ? Image[y][x] * Ng / 256 : Image[y][x];
+            int b = quantifier ? Image[y2][x2] * Ng / 256 : Image[y2][x2];
+            if (a >= Ng || b >= Ng) continue;
+            P[a][b] += 1.0;
+            total++;
+        }
+    if (total > 0)
+        for (int i = 0; i < Ng; ++i)
+            for (int j = 0; j < Ng; ++j)
+                P[i][j] /= total;
+    return total;
+}
+
+typedef struct {
+    double moyenne;      /* somme i p(i,j)                       */
+    double variance;     /* somme (i - moyenne)^2 p(i,j)         */
+    double energie;      /* somme p(i,j)^2                       */
+    double inertie;      /* contraste : somme (i - j)^2 p(i,j)   */
+    double entropie;     /* - somme p log2 p                     */
+    double mdi;          /* moment differentiel inverse :
+                            somme p(i,j) / (1 + (i - j)^2)       */
+} TiHaralick;
+
+/* Parametres de Haralick d'une matrice normalisee. Remarque : la
+   diapositive ecrit MOYENNE = somme p(i,j), qui vaut toujours 1 ; on
+   utilise la moyenne ponderee par i, definition habituelle. */
+static inline void ti_haralick(int Ng, const double P[Ng][Ng], TiHaralick *h)
+{
+    memset(h, 0, sizeof *h);
+    for (int i = 0; i < Ng; ++i)
+        for (int j = 0; j < Ng; ++j) h->moyenne += i * P[i][j];
+    for (int i = 0; i < Ng; ++i)
+        for (int j = 0; j < Ng; ++j) {
+            double p = P[i][j];
+            if (p <= 0.0) continue;
+            h->variance += (i - h->moyenne) * (i - h->moyenne) * p;
+            h->energie += p * p;
+            h->inertie += (double)(i - j) * (i - j) * p;
+            h->entropie -= p * log2(p);
+            h->mdi += p / (1.0 + (double)(i - j) * (i - j));
+        }
+}
+
+/* Image de la matrice (log(1 + 10^4 p) normalise) pour la visualiser. */
+static inline void ti_cooccurrence_image(int Ng, const double P[Ng][Ng],
+    unsigned char Resultat[Ng][Ng])
+{
+    double mx = 0.0;
+    for (int i = 0; i < Ng; ++i)
+        for (int j = 0; j < Ng; ++j)
+            if (P[i][j] > mx) mx = P[i][j];
+    for (int i = 0; i < Ng; ++i)
+        for (int j = 0; j < Ng; ++j)
+            Resultat[i][j] = (mx > 0.0)
+                ? ti__borner(255.0 * log(1.0 + 1e4 * P[i][j]) / log(1.0 + 1e4 * mx)) : 0;
+}
+
+enum { TI_HAR_ENERGIE = 0, TI_HAR_INERTIE = 1, TI_HAR_ENTROPIE = 2, TI_HAR_MDI = 3 };
+
+/* Carte locale d'un parametre de Haralick (fenetre taille x taille,
+   Ng <= 16 niveaux pour limiter le temps de calcul). */
+static inline int ti_carte_haralick(int M, int N, const unsigned char Image[M][N],
+    unsigned char Resultat[M][N], int taille, int Ng, int distance, int angle, int mesure)
+{
+    if (Ng < 2) Ng = 2;
+    if (Ng > 16) Ng = 16;
+    if (taille < 3) taille = 3;
+    int r = taille / 2, dy, dx;
+    ti__decalage_cooccurrence(angle, distance, &dy, &dx);
+    double (*C)[N] = TI_ALLOUER(double, M, N);
+    unsigned char (*Q)[N] = TI_ALLOUER(unsigned char, M, N);
+    if (!C || !Q) { free(C); free(Q); return -1; }
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x)
+            Q[y][x] = (unsigned char)(Image[y][x] * Ng / 256);
+
+    double P[16][16];
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x) {
+            double n = 0.0;
+            for (int i = 0; i < Ng; ++i)
+                for (int j = 0; j < Ng; ++j) P[i][j] = 0.0;
+            for (int yy = y - r; yy <= y + r; ++yy)
+                for (int xx = x - r; xx <= x + r; ++xx) {
+                    int y2 = yy + dy, x2 = xx + dx;
+                    if (yy < 0 || yy >= M || xx < 0 || xx >= N) continue;
+                    if (y2 < 0 || y2 >= M || x2 < 0 || x2 >= N) continue;
+                    P[Q[yy][xx]][Q[y2][x2]] += 1.0;
+                    n += 1.0;
+                }
+            double v = 0.0;
+            for (int i = 0; i < Ng; ++i)
+                for (int j = 0; j < Ng; ++j) {
+                    if (P[i][j] <= 0.0) continue;
+                    double p = P[i][j] / n;
+                    switch (mesure) {
+                    case TI_HAR_INERTIE:  v += (double)(i - j) * (i - j) * p; break;
+                    case TI_HAR_ENTROPIE: v -= p * log2(p); break;
+                    case TI_HAR_MDI:      v += p / (1.0 + (double)(i - j) * (i - j)); break;
+                    default:              v += p * p; break;
+                    }
+                }
+            C[y][x] = v;
+        }
+    ti_normaliser_reels(M, N, C, Resultat);
+    free(C);
+    free(Q);
+    return 0;
+}
+
+/* --- (3) Analyse frequentielle : filtres de Gabor ---
+   Gs(x,y) = cos(2 pi (x cos t + y sin t) / lambda) exp(-(x^2+y^2) / 2 sigma^2)
+   Ga(x,y) = sin(...)                              exp(...)
+   La moyenne de Gs est retiree pour que les zones uniformes ne repondent
+   pas. norme^2 = reel^2 + imaginaire^2. */
+
+enum { TI_GABOR_REEL = 0, TI_GABOR_IMAGINAIRE = 1, TI_GABOR_NORME2 = 2 };
+
+static inline int ti_gabor_rayon(double sigma)
+{
+    int r = (int)ceil(3.0 * sigma);
+    if (r < 1) r = 1;
+    if (r > 20) r = 20;
+    return r;
+}
+
+/* Noyaux de Gabor (taille K = 2 * ti_gabor_rayon(sigma) + 1). */
+static inline void ti_noyau_gabor(int K, double sigma, double lambda, double thetaDeg,
+    double Gs[K][K], double Ga[K][K])
+{
+    int r = K / 2;
+    double t = thetaDeg * TI_PI / 180.0, c = cos(t), s = sin(t), moy = 0.0, poids = 0.0;
+    for (int i = 0; i < K; ++i)
+        for (int j = 0; j < K; ++j) {
+            double x = j - r, y = i - r;
+            double g = exp(-(x * x + y * y) / (2.0 * sigma * sigma));
+            double a = 2.0 * TI_PI * (x * c + y * s) / lambda;
+            Gs[i][j] = g * cos(a);
+            Ga[i][j] = g * sin(a);
+            moy += Gs[i][j];
+            poids += g;
+        }
+    for (int i = 0; i < K; ++i)               /* composante continue nulle */
+        for (int j = 0; j < K; ++j) {
+            double x = j - r, y = i - r;
+            Gs[i][j] -= moy / poids * exp(-(x * x + y * y) / (2.0 * sigma * sigma));
+        }
+}
+
+/* Filtre de Gabor applique a l'image. Affichage : partie reelle,
+   imaginaire ou norme^2 (normalisees sur [0,255]). moyenne et ecart
+   (peuvent etre NULL) recoivent les statistiques de la norme^2, qui
+   forment le vecteur de caracteristiques de la texture. */
+static inline int ti_filtre_gabor(int M, int N, const unsigned char Image[M][N],
+    unsigned char Resultat[M][N], double sigma, double lambda, double thetaDeg,
+    int affichage, double *moyenne, double *ecart)
+{
+    if (sigma <= 0.0 || lambda <= 0.0) return -1;
+    int r = ti_gabor_rayon(sigma), K = 2 * r + 1;
+    double (*Gs)[K] = TI_ALLOUER(double, K, K);
+    double (*Ga)[K] = TI_ALLOUER(double, K, K);
+    double (*V)[N] = TI_ALLOUER(double, M, N);
+    if (!Gs || !Ga || !V) { free(Gs); free(Ga); free(V); return -1; }
+    ti_noyau_gabor(K, sigma, lambda, thetaDeg, Gs, Ga);
+
+    double s1 = 0.0, s2 = 0.0;
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x) {
+            double re = 0.0, im = 0.0;
+            for (int i = 0; i < K; ++i) {
+                int yy = y + i - r;
+                if (yy < 0) yy = 0;
+                if (yy >= M) yy = M - 1;
+                for (int j = 0; j < K; ++j) {
+                    int xx = x + j - r;
+                    if (xx < 0) xx = 0;
+                    if (xx >= N) xx = N - 1;
+                    re += Gs[i][j] * Image[yy][xx];
+                    im += Ga[i][j] * Image[yy][xx];
+                }
+            }
+            double n2 = re * re + im * im;
+            s1 += n2;
+            s2 += n2 * n2;
+            V[y][x] = (affichage == TI_GABOR_REEL) ? re
+                    : (affichage == TI_GABOR_IMAGINAIRE) ? im : n2;
+        }
+    double n = (double)M * N, m = s1 / n;
+    if (moyenne) *moyenne = m;
+    if (ecart) *ecart = sqrt(fmax(0.0, s2 / n - m * m));
+    ti_normaliser_reels(M, N, V, Resultat);
+    free(Gs);
+    free(Ga);
+    free(V);
+    return 0;
+}
+
+/* Image du noyau (partie 0 = reelle, 1 = imaginaire) pour le visualiser. */
+static inline int ti_noyau_gabor_image(int K, double sigma, double lambda,
+    double thetaDeg, int partie, unsigned char R[K][K])
+{
+    double (*Gs)[K] = TI_ALLOUER(double, K, K);
+    double (*Ga)[K] = TI_ALLOUER(double, K, K);
+    if (!Gs || !Ga) { free(Gs); free(Ga); return -1; }
+    ti_noyau_gabor(K, sigma, lambda, thetaDeg, Gs, Ga);
+    double mx = 1e-12;
+    for (int i = 0; i < K; ++i)
+        for (int j = 0; j < K; ++j)
+            mx = fmax(mx, fabs(partie ? Ga[i][j] : Gs[i][j]));
+    for (int i = 0; i < K; ++i)
+        for (int j = 0; j < K; ++j)
+            R[i][j] = ti__borner(127.5 + 127.5 * (partie ? Ga[i][j] : Gs[i][j]) / mx);
+    free(Gs);
+    free(Ga);
+    return 0;
+}
+
+/* --- Comparaison de textures par vecteurs de caracteristiques --- */
+
+#define TI_NB_CARACTERISTIQUES 8
+
+/* v = [moyenne, ecart-type, skewness, kurtosis, entropie,
+        energie, inertie, MDI (co-occurrence 16 niveaux, d = 1, 0 deg)] */
+static inline void ti_vecteur_texture(int M, int N, const unsigned char Image[M][N],
+    double v[TI_NB_CARACTERISTIQUES])
+{
+    TiStatsTexture s;
+    TiHaralick h;
+    double P[16][16];
+    ti_stats_premier_ordre(M, N, Image, &s);
+    ti_cooccurrence(M, N, Image, 16, 1, 1, 0, P);
+    ti_haralick(16, P, &h);
+    v[0] = s.moyenne;
+    v[1] = s.ecart_type;
+    v[2] = s.skewness_norm;
+    v[3] = s.kurtosis_norm;
+    v[4] = s.entropie;
+    v[5] = h.energie;
+    v[6] = h.inertie;
+    v[7] = h.mdi;
+}
+
+static inline double ti_distance_vecteurs(int n, const double a[], const double b[])
+{
+    double d = 0.0;
+    for (int i = 0; i < n; ++i) d += (a[i] - b[i]) * (a[i] - b[i]);
+    return sqrt(d);
+}
+
+/* --- Echelle : pyramide d'images ---
+   Reduction de moitie (M/2 x N/2). Sans lissage, on garde un pixel sur
+   deux : les hautes frequences se replient (aliasing, moire). Avec
+   lissage, on applique d'abord le gaussien 5x5 du cours (filtre
+   anti-repliement), principe de la pyramide gaussienne. */
+static inline int ti_reduction_moitie(int M, int N, const unsigned char Image[M][N],
+    int Mr, int Nr, unsigned char R[Mr][Nr], int lisser)
+{
+    if (Mr != M / 2 || Nr != N / 2 || Mr < 1 || Nr < 1) return -1;
+    const unsigned char (*S)[N] = Image;
+    unsigned char (*L)[N] = NULL;
+    if (lisser) {
+        L = TI_ALLOUER(unsigned char, M, N);
+        if (!L) return -1;
+        ti_filtre_gaussien_5x5(M, N, Image, L, TI_BORD_REPLICATION);
+        S = (const unsigned char (*)[N])L;
+    }
+    for (int y = 0; y < Mr; ++y)
+        for (int x = 0; x < Nr; ++x)
+            R[y][x] = S[2 * y][2 * x];
+    free(L);
+    return 0;
+}
+
+/* --- (4) Synthese de texture (optionnel dans le cours) --- */
+
+enum {
+    TI_SYNTH_REPETITION = 0,   /* simple copier-coller periodique           */
+    TI_SYNTH_ALEATOIRE = 1,    /* blocs pris au hasard, juxtaposes          */
+    TI_SYNTH_QUILTING = 2      /* recouvrement + frontiere d'erreur minimale
+                                  (Efros et Freeman, 2001)                  */
+};
+
+/* Coupe d'erreur minimale verticale dans une zone h x o (programmation
+   dynamique) : chemin[i] = premiere colonne a prendre du nouveau bloc. */
+static inline void ti__coupe_minimale(int h, int o, const double E[], int chemin[])
+{
+    double *C = (double *)malloc(sizeof(double) * (size_t)h * (size_t)o);
+    if (!C) { for (int i = 0; i < h; ++i) chemin[i] = o / 2; return; }
+    for (int j = 0; j < o; ++j) C[j] = E[j];
+    for (int i = 1; i < h; ++i)
+        for (int j = 0; j < o; ++j) {
+            double m = C[(i - 1) * o + j];
+            if (j > 0 && C[(i - 1) * o + j - 1] < m) m = C[(i - 1) * o + j - 1];
+            if (j + 1 < o && C[(i - 1) * o + j + 1] < m) m = C[(i - 1) * o + j + 1];
+            C[i * o + j] = E[i * o + j] + m;
+        }
+    int j = 0;
+    for (int k = 1; k < o; ++k)
+        if (C[(h - 1) * o + k] < C[(h - 1) * o + j]) j = k;
+    chemin[h - 1] = j;
+    for (int i = h - 2; i >= 0; --i) {
+        int b = j;
+        if (j > 0 && C[i * o + j - 1] < C[i * o + b]) b = j - 1;
+        if (j + 1 < o && C[i * o + j + 1] < C[i * o + b]) b = j + 1;
+        j = b;
+        chemin[i] = j;
+    }
+    free(C);
+}
+
+/*
+ * Genere une texture Mo x No a partir de l'echantillon M x N.
+ * bloc : taille des blocs ; recouvrement : largeur de la zone commune
+ * (methode QUILTING). graine : germe du generateur aleatoire.
+ * Retourne 0 si succes.
+ */
+static inline int ti_synthese_texture(int M, int N, const unsigned char Ech[M][N],
+    int Mo, int No, unsigned char R[Mo][No], int bloc, int recouvrement,
+    int methode, unsigned int graine)
+{
+    if (methode == TI_SYNTH_REPETITION) {
+        for (int y = 0; y < Mo; ++y)
+            for (int x = 0; x < No; ++x)
+                R[y][x] = Ech[y % M][x % N];
+        return 0;
+    }
+    if (bloc > M) bloc = M;
+    if (bloc > N) bloc = N;
+    if (bloc < 4) bloc = 4 > M || 4 > N ? (M < N ? M : N) : 4;
+    int O = (methode == TI_SYNTH_QUILTING) ? recouvrement : 0;
+    if (O >= bloc / 2) O = bloc / 2 - 1;
+    if (O < 0) O = 0;
+    if (methode == TI_SYNTH_QUILTING && O < 1) O = 1;
+    int pas = bloc - O;
+    if (pas < 1) pas = 1;
+
+    double *E = (double *)malloc(sizeof(double) * (size_t)bloc * (size_t)bloc);
+    int *cheminV = (int *)malloc(sizeof(int) * (size_t)bloc);
+    int *cheminH = (int *)malloc(sizeof(int) * (size_t)bloc);
+    if (!E || !cheminV || !cheminH) { free(E); free(cheminV); free(cheminH); return -1; }
+
+    srand(graine);
+    int ly = M - bloc + 1, lx = N - bloc + 1;
+    for (int by = 0; by < Mo; by += pas)
+        for (int bx = 0; bx < No; bx += pas) {
+            int h = bloc < Mo - by ? bloc : Mo - by;
+            int w = bloc < No - bx ? bloc : No - bx;
+            int oh = (by > 0) ? (O < h ? O : h) : 0;   /* recouvrement haut   */
+            int ow = (bx > 0) ? (O < w ? O : w) : 0;   /* recouvrement gauche */
+            int sy = rand() % ly, sx = rand() % lx;
+
+            if (methode == TI_SYNTH_QUILTING && (oh > 0 || ow > 0)) {
+                /* on teste des candidats et on garde le meilleur */
+                double meilleur = -1.0;
+                int essais = 400;
+                for (int c = 0; c < essais; ++c) {
+                    int cy = rand() % ly, cx = rand() % lx;
+                    double err = 0.0;
+                    for (int i = 0; i < h && (meilleur < 0 || err < meilleur); ++i)
+                        for (int j = 0; j < w; ++j) {
+                            if (i >= oh && j >= ow) continue;
+                            double d = (double)R[by + i][bx + j] - Ech[cy + i][cx + j];
+                            err += d * d;
+                        }
+                    if (meilleur < 0 || err < meilleur) { meilleur = err; sy = cy; sx = cx; }
+                }
+                /* frontieres d'erreur minimale */
+                if (ow > 0) {
+                    for (int i = 0; i < h; ++i)
+                        for (int j = 0; j < ow; ++j) {
+                            double d = (double)R[by + i][bx + j] - Ech[sy + i][sx + j];
+                            E[i * ow + j] = d * d;
+                        }
+                    ti__coupe_minimale(h, ow, E, cheminV);
+                }
+                if (oh > 0) {   /* coupe horizontale = coupe verticale transposee */
+                    for (int j = 0; j < w; ++j)
+                        for (int i = 0; i < oh; ++i) {
+                            double d = (double)R[by + i][bx + j] - Ech[sy + i][sx + j];
+                            E[j * oh + i] = d * d;
+                        }
+                    ti__coupe_minimale(w, oh, E, cheminH);
+                }
+            }
+
+            for (int i = 0; i < h; ++i)
+                for (int j = 0; j < w; ++j) {
+                    if (methode == TI_SYNTH_QUILTING) {
+                        if (ow > 0 && j < ow && j < cheminV[i]) continue;
+                        if (oh > 0 && i < oh && i < cheminH[j]) continue;
+                    }
+                    R[by + i][bx + j] = Ech[sy + i][sx + j];
+                }
+        }
+    free(E);
+    free(cheminV);
+    free(cheminH);
+    return 0;
+}
+
+/* =====================================================================
+ *  Chaine complete de traitement (cours 08)
+ *  acquisition -> pre-traitement -> segmentation -> post-traitement
+ *  -> analyse des resultats
+ * ===================================================================== */
+
+/* Post-traitement : supprime les composantes plus petites que aireMin.
+   Retourne le nombre d'objets conserves. */
+static inline int ti_supprimer_petits_objets(int M, int N, const unsigned char Image[M][N],
+    unsigned char Resultat[M][N], int aireMin, int connexite)
+{
+    int (*E)[N] = TI_ALLOUER(int, M, N);
+    if (!E) return -1;
+    int K = ti_etiquetage(M, N, Image, E, connexite);
+    int *aire = (int *)calloc((size_t)K + 1, sizeof(int));
+    if (K < 0 || !aire) { free(E); free(aire); return -1; }
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x) aire[E[y][x]]++;
+    int gardes = 0;
+    for (int k = 1; k <= K; ++k) if (aire[k] >= aireMin) gardes++;
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x)
+            Resultat[y][x] = (E[y][x] && aire[E[y][x]] >= aireMin) ? 255 : 0;
+    free(E);
+    free(aire);
+    return gardes;
+}
+
+/* Post-traitement : remplit les trous des objets (zones de fond qui ne
+   touchent pas le bord de l'image). */
+static inline int ti_remplir_trous(int M, int N, const unsigned char Image[M][N],
+    unsigned char Resultat[M][N])
+{
+    int *pile = (int *)malloc(sizeof(int) * (size_t)M * (size_t)N);
+    if (!pile) return -1;
+    /* 0 = fond non atteint, 1 = objet, 2 = fond relie au bord */
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x) Resultat[y][x] = Image[y][x] ? 1 : 0;
+    int n = 0;
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x)
+            if ((y == 0 || x == 0 || y == M - 1 || x == N - 1) && Resultat[y][x] == 0) {
+                Resultat[y][x] = 2;
+                pile[n++] = y * N + x;
+            }
+    const int vy[4] = {-1, 1, 0, 0}, vx[4] = {0, 0, -1, 1};
+    while (n > 0) {
+        int p = pile[--n], py = p / N, px = p % N;
+        for (int k = 0; k < 4; ++k) {
+            int qy = py + vy[k], qx = px + vx[k];
+            if (qy < 0 || qy >= M || qx < 0 || qx >= N || Resultat[qy][qx] != 0) continue;
+            Resultat[qy][qx] = 2;
+            pile[n++] = qy * N + qx;
+        }
+    }
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x) Resultat[y][x] = (Resultat[y][x] == 2) ? 0 : 255;
+    free(pile);
+    return 0;
+}
+
+/* Description d'un objet (analyse des resultats). */
+typedef struct {
+    int etiquette;
+    int aire;                     /* nombre de pixels                         */
+    int perimetre;                /* pixels de l'objet ayant un 4-voisin fond */
+    double cy, cx;                /* centre de gravite                        */
+    int ymin, xmin, ymax, xmax;   /* boite englobante                         */
+} TiObjet;
+
+/* Etiquette l'image binaire et mesure chaque objet. Remplit au plus
+   max objets ; retourne le nombre total d'objets (ou -1). */
+static inline int ti_analyse_objets(int M, int N, const unsigned char Image[M][N],
+    int connexite, int max, TiObjet objets[])
+{
+    int (*E)[N] = TI_ALLOUER(int, M, N);
+    if (!E) return -1;
+    int K = ti_etiquetage(M, N, Image, E, connexite);
+    if (K < 0) { free(E); return -1; }
+    for (int k = 0; k < K && k < max; ++k) {
+        TiObjet *o = &objets[k];
+        o->etiquette = k + 1;
+        o->aire = o->perimetre = 0;
+        o->cy = o->cx = 0.0;
+        o->ymin = M; o->xmin = N; o->ymax = -1; o->xmax = -1;
+    }
+    for (int y = 0; y < M; ++y)
+        for (int x = 0; x < N; ++x) {
+            int k = E[y][x] - 1;
+            if (k < 0 || k >= max) continue;
+            TiObjet *o = &objets[k];
+            o->aire++;
+            o->cy += y;
+            o->cx += x;
+            if (y < o->ymin) o->ymin = y;
+            if (y > o->ymax) o->ymax = y;
+            if (x < o->xmin) o->xmin = x;
+            if (x > o->xmax) o->xmax = x;
+            if (y == 0 || x == 0 || y == M - 1 || x == N - 1 ||
+                !E[y - 1][x] || !E[y + 1][x] || !E[y][x - 1] || !E[y][x + 1])
+                o->perimetre++;
+        }
+    for (int k = 0; k < K && k < max; ++k)
+        if (objets[k].aire > 0) {
+            objets[k].cy /= objets[k].aire;
+            objets[k].cx /= objets[k].aire;
+        }
+    free(E);
+    return K;
+}
+
+/* Trace le contour d'un rectangle. */
+static inline void ti_dessiner_rectangle(int M, int N, unsigned char Image[M][N],
+    int y0, int x0, int y1, int x1, unsigned char valeur)
+{
+    for (int x = x0; x <= x1; ++x) {
+        if (x < 0 || x >= N) continue;
+        if (y0 >= 0 && y0 < M) Image[y0][x] = valeur;
+        if (y1 >= 0 && y1 < M) Image[y1][x] = valeur;
+    }
+    for (int y = y0; y <= y1; ++y) {
+        if (y < 0 || y >= M) continue;
+        if (x0 >= 0 && x0 < N) Image[y][x0] = valeur;
+        if (x1 >= 0 && x1 < N) Image[y][x1] = valeur;
+    }
+}
+
+/* Parametres de la chaine complete. */
+typedef struct {
+    int debruitage;    /* 0 aucun, 1 median 3x3, 2 gaussien (sigma 1)       */
+    int contraste;     /* 0 aucun, 1 etirement lineaire, 2 egalisation      */
+    int segmentation;  /* 0 Otsu, 1 seuil fixe, 2 Otsu local (blocs 32)     */
+    int seuil;         /* seuil fixe (segmentation = 1)                     */
+    int inverser;      /* objets sombres sur fond clair                     */
+    int ouverture;     /* iterations d'ouverture (supprime les petits points)*/
+    int fermeture;     /* iterations de fermeture (bouche les trous fins)   */
+    int remplir;       /* remplir les trous des objets                      */
+    int aire_min;      /* aire minimale d'un objet garde                    */
+    int connexite;     /* 4 ou 8                                            */
+} TiParamsChaine;
+
+/*
+ * Chaine complete. Les images intermediaires sont renvoyees pour
+ * l'affichage : Pretraite, Segmente (binaire), Nettoye (binaire apres
+ * post-traitement). Etiquettes recoit les objets numerotes 1..255.
+ * seuilUtilise (peut etre NULL) recoit le seuil global employe.
+ * Retourne le nombre d'objets trouves (ou -1).
+ */
+static inline int ti_chaine_complete(int M, int N, const unsigned char Image[M][N],
+    const TiParamsChaine *p, unsigned char Pretraite[M][N], unsigned char Segmente[M][N],
+    unsigned char Nettoye[M][N], unsigned char Etiquettes[M][N], int *seuilUtilise)
+{
+    unsigned char (*T)[N] = TI_ALLOUER(unsigned char, M, N);
+    if (!T) return -1;
+    int connexite = (p->connexite == 4) ? 4 : 8;
+
+    /* 1) pre-traitement : bruit puis contraste */
+    if (p->debruitage == 1) ti_filtre_median(M, N, Image, T, 3);
+    else if (p->debruitage == 2) ti_filtre_gaussien(M, N, Image, T, 1.0, TI_BORD_REPLICATION);
+    else memcpy(T, Image, (size_t)M * N);
+    if (p->contraste == 1) ti_transformation_lineaire(M, N, T, Pretraite);
+    else if (p->contraste == 2) ti_egalisation_globale(M, N, T, Pretraite);
+    else memcpy(Pretraite, T, (size_t)M * N);
+
+    /* 2) segmentation */
+    int seuil;
+    if (p->segmentation == 1) {
+        seuil = p->seuil;
+        ti_seuillage(M, N, Pretraite, Segmente, seuil);
+    } else if (p->segmentation == 2) {
+        seuil = ti_seuillage_local(M, N, Pretraite, Segmente, 32, 100.0);
+    } else {
+        seuil = ti_seuillage_otsu(M, N, Pretraite, Segmente);
+    }
+    if (p->inverser) ti_image_not(M, N, Segmente, Segmente);
+    if (seuilUtilise) *seuilUtilise = seuil;
+
+    /* 3) post-traitement : morphologie, trous, petits objets */
+    memcpy(Nettoye, Segmente, (size_t)M * N);
+    for (int i = 0; i < p->ouverture; ++i) { ti_erosion(M, N, Nettoye, T, connexite); memcpy(Nettoye, T, (size_t)M * N); }
+    for (int i = 0; i < p->ouverture; ++i) { ti_dilatation(M, N, Nettoye, T, connexite); memcpy(Nettoye, T, (size_t)M * N); }
+    for (int i = 0; i < p->fermeture; ++i) { ti_dilatation(M, N, Nettoye, T, connexite); memcpy(Nettoye, T, (size_t)M * N); }
+    for (int i = 0; i < p->fermeture; ++i) { ti_erosion(M, N, Nettoye, T, connexite); memcpy(Nettoye, T, (size_t)M * N); }
+    if (p->remplir) { ti_remplir_trous(M, N, Nettoye, T); memcpy(Nettoye, T, (size_t)M * N); }
+    int n = 0;
+    if (p->aire_min > 1) {
+        n = ti_supprimer_petits_objets(M, N, Nettoye, T, p->aire_min, connexite);
+        memcpy(Nettoye, T, (size_t)M * N);
+    }
+
+    /* 4) analyse : etiquetage final */
+    n = ti_etiquetage_image(M, N, Nettoye, Etiquettes, connexite);
+    free(T);
+    return n;
+}
+
 #endif /* TRAITEMENT_IMAGE_H */

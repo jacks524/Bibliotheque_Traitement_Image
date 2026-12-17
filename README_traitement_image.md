@@ -974,7 +974,7 @@ Les fonctions des chapitres 3 à 7 sont listées dans la section 14.
 
 ------------------------------------------------------------------------
 
-# 14. Fonctions des chapitres 3 à 7
+# 14. Fonctions des chapitres 3 à 8
 
 Elles suivent les mêmes conventions que les autres : tableaux VLA
 `Image[M][N]`, image `Resultat` séparée, valeurs bornées à [0, 255].
@@ -1077,6 +1077,44 @@ la variance des niveaux de gris de la classe.
 La morphologie est écrite avec min/max. Sur une image 0/255 on obtient
 exactement les définitions binaires du cours, et la même fonction marche
 aussi sur des niveaux de gris.
+
+### Chapitre 8 : texture
+
+  Fonction                                     Rôle
+  -------------------------------------------- -------------------------------------------------
+  `ti_stats_histogramme()` / `ti_stats_premier_ordre()`  moyenne, variance, skewness, kurtosis, rugosité, uniformité, entropie (`TiStatsTexture`)
+  `ti_carte_texture()`                         une de ces mesures calculée dans une fenêtre glissante
+  `ti_distance_chi2()`                         χ² = ½ Σ (hᵢ − hⱼ)² / (hᵢ + hⱼ), entre 0 et 1
+  `ti_histogramme_fenetre()`                   histogramme normalisé à K classes d'une fenêtre
+  `ti_carte_chi2()`                            distance χ² de chaque fenêtre à une fenêtre de référence
+  `ti_cooccurrence()`                          matrice de co-occurrence Ng × Ng normalisée (distance d, 0°/45°/90°/135°)
+  `ti_haralick()`                              moyenne, variance, énergie, inertie, entropie, MDI (`TiHaralick`)
+  `ti_cooccurrence_image()`                    visualisation logarithmique de la matrice
+  `ti_carte_haralick()`                        paramètre de Haralick local (Ng ≤ 16)
+  `ti_noyau_gabor()` / `ti_noyau_gabor_image()`  parties réelle et imaginaire du noyau de Gabor
+  `ti_filtre_gabor()`                          réponse réelle, imaginaire ou norme² + moyenne et écart-type
+  `ti_vecteur_texture()` / `ti_distance_vecteurs()`  vecteur de 8 caractéristiques et distance euclidienne
+  `ti_reduction_moitie()`                      étage de pyramide, avec ou sans lissage anti-aliasing
+  `ti_synthese_texture()`                      répétition, blocs aléatoires ou image quilting (Efros-Freeman)
+
+Directions de co-occurrence, comme dans le schéma du cours : 0° = pixel
+de droite, 45° = diagonale en bas à droite, 90° = pixel du dessous,
+135° = diagonale en bas à gauche. Le programme de test retrouve les
+matrices de la diapositive (image 4 × 4, d = 1, 0° et 45°).
+
+La diapositive définit MOYENNE = Σ p(i,j), ce qui vaut toujours 1 une fois
+la matrice normalisée. La bibliothèque utilise donc la moyenne pondérée
+Σ i·p(i,j), qui est la définition habituelle.
+
+### Chaîne complète (cours 08)
+
+  Fonction                                     Rôle
+  -------------------------------------------- -------------------------------------------------
+  `ti_chaine_complete()`                       débruitage → contraste → seuillage → morphologie → étiquetage (`TiParamsChaine`)
+  `ti_remplir_trous()`                         remplit le fond qui n'est pas relié au bord
+  `ti_supprimer_petits_objets()`               supprime les composantes d'aire < aire min
+  `ti_analyse_objets()`                        aire, périmètre, centre de gravité, boîte englobante (`TiObjet`)
+  `ti_dessiner_rectangle()`                    trace une boîte englobante
 
 ------------------------------------------------------------------------
 

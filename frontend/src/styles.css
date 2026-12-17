@@ -376,6 +376,11 @@ input[type='range']::-moz-range-thumb {
 .stats td.moins { color: #ff8f8f; }
 .stats.compact td, .stats.compact th { padding: 4px 8px; }
 
+.matrice-defile { max-height: 320px; overflow: auto; }
+.matrice { border-collapse: separate; border-spacing: 2px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.matrice th { color: var(--texte-2, #9aa3b2); font-weight: 500; padding: 2px 6px; }
+.matrice td { min-width: 30px; padding: 4px 6px; text-align: center; border-radius: 4px; background: rgba(255, 255, 255, 0.03); }
+
 .kv { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .kv > div { padding: 10px 12px; border-radius: 10px; background: var(--fond-2); border: 1px solid var(--bordure); min-width: 0; }
 .kv > div.large { grid-column: 1 / -1; }

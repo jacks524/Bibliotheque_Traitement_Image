@@ -114,5 +114,33 @@ int main(void)
     for (int i = 0; i < lg; ++i) printf("%d", code[i]);
     printf(" (attendu 0642 pour le carre 2x2)\n");
 
+    /* ---------- Chapitre 8 : co-occurrence (exemple du cours) ---------- */
+    /* Niveaux 1..4 du cours ramenes a 0..3. */
+    unsigned char Tex[4][4] = {
+        {0, 3, 3, 2},
+        {3, 1, 2, 1},
+        {0, 1, 0, 3},
+        {0, 1, 1, 2}
+    };
+    double Pc[4][4];
+    const int angles[2] = {0, 45};
+    for (int a = 0; a < 2; ++a) {
+        int nc = ti_cooccurrence(4, 4, Tex, 4, 0, 1, angles[a], Pc);
+        printf("\nCo-occurrence d = 1, %d deg (%d couples) :\n", angles[a], nc);
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 4; ++j) printf("%2.0f ", Pc[i][j] * nc);
+            printf("\n");
+        }
+    }
+    printf("(attendu 0 deg : 0 2 0 2 / 1 1 2 0 / 0 1 0 0 / 0 1 1 1)\n");
+    printf("(attendu 45 deg : 0 2 1 0 / 1 1 0 0 / 0 0 0 1 / 0 2 1 0)\n");
+    TiHaralick h;
+    ti_haralick(4, Pc, &h);
+    printf("Haralick 45 deg : energie %.3f, inertie %.3f, entropie %.3f, MDI %.3f\n",
+           h.energie, h.inertie, h.entropie, h.mdi);
+
+    double h1[4] = {0.5, 0.5, 0, 0}, h2[4] = {0, 0, 0.5, 0.5};
+    printf("Chi2 histogrammes disjoints : %.2f (attendu 1)\n", ti_distance_chi2(4, h1, h2));
+
     return 0;
 }
