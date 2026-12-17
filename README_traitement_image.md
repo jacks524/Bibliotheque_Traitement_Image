@@ -955,27 +955,171 @@ l'assertion. Cela permet de repérer rapidement une erreur de calcul.
   Interpolation     `ti_interpolation_cubique_1D()`
   Filtrage          `ti_convolution_2D()`
 
+Les fonctions des chapitres 3 à 7 sont listées dans la section 14.
+
 ------------------------------------------------------------------------
 
 # 12. Limites et prochaines améliorations
 
-Cette bibliothèque est une base pédagogique évolutive. Plusieurs
-éléments pourront être améliorés après les révisions du chapitre 2 :
+-   améliorer la gestion des erreurs : certaines fonctions retournent
+    déjà `0` ou `-1` (allocation mémoire), les autres ne signalent rien ;
+-   ajouter la lecture et l'écriture de fichiers image en C (l'application
+    web s'en charge pour l'instant) ;
+-   ajouter des tests automatiques (`assert`) pour chaque fonction ;
+-   optimiser l'égalisation locale et le filtre médian (histogramme
+    glissant) ;
+-   ajouter des filtres de Fourier non idéaux (Butterworth, gaussien).
 
--   ajouter une véritable fonction de redimensionnement bicubique 2D ;
--   améliorer la gestion des erreurs en retournant des codes de statut ;
--   ajouter la lecture et l'écriture de fichiers image ;
--   ajouter des tests automatiques pour chaque fonction ;
--   optimiser l'égalisation locale ;
--   développer d'autres noyaux de convolution : gaussien, Laplacien,
-    Sobel vertical et autres ;
--   étudier les conventions de bord et les différences entre corrélation
-    et convolution.
+**État actuel :** les chapitres 1 à 7 du cours sont couverts.
 
-**État actuel :** première version de travail. Les fonctions décrites
-correspondent à celles présentes dans `traitement_image.h`. Les
-fonctions annoncées comme restant à développer ne sont pas encore
-implémentées.
+------------------------------------------------------------------------
+
+# 14. Fonctions des chapitres 3 à 7
+
+Elles suivent les mêmes conventions que les autres : tableaux VLA
+`Image[M][N]`, image `Resultat` séparée, valeurs bornées à [0, 255].
+Les fonctions qui allouent de la mémoire temporaire retournent `0` en cas
+de succès et `-1` en cas d'échec. La macro `TI_ALLOUER(type, M, N)` alloue
+un tableau 2D sur le tas, à libérer avec `free()`.
+
+### Chapitre 2 (compléments)
+
+  Fonction                                   Rôle
+  ------------------------------------------ ----------------------------------------------
+  `ti_transformation_par_morceaux_image()`   linéaire par morceaux appliquée à toute l'image (LUT)
+  `ti_interpolation_cubique_x2()`            zoom ×2 avec la formule cubique du cours (lignes puis colonnes)
+  `ti_normaliser_reels()` / `_entiers()`     ramène un tableau signé sur [0, 255] (min-max)
+
+### Chapitre 3 : convolution et filtrage
+
+  Fonction                        Rôle
+  ------------------------------- ------------------------------------------------------------
+  `ti_pixel_bord()`               lit un pixel hors image selon le mode de bord
+  `ti_convolution_2D_bord()`      convolution avec `TI_BORD_ZERO`, `_REPLICATION`, `_MIROIR`, `_PARTIEL`
+  `ti_filtre_moyenneur()`         moyenne K × K
+  `ti_filtre_gaussien_5x5()`      noyau entier du cours (somme 98)
+  `ti_filtre_gaussien()`          noyau exp(−(x²+y²)/2σ²), taille 2⌈3σ⌉+1
+  `ti_filtre_median()`            médiane K × K (non linéaire)
+  `ti_filtre_min()` / `_max()`    minimum / maximum (K = 3 : voisinage V8)
+  `ti_filtre_rehausseur()`        passe-haut [0 −1 0; −1 5 −1; 0 −1 0]
+
+### Chapitre 4 : transformée de Fourier
+
+  Fonction                          Rôle
+  --------------------------------- ------------------------------------------------------------
+  `ti_puissance2_superieure()`      taille de complétion (padding)
+  `ti_fft_1D()` / `ti_fft_2D()`     FFT radix 2 en place, `sens = +1` directe, `−1` inverse
+  `ti_fft_permuter_quadrants()`     place la composante continue au centre
+  `ti_fft_image()`                  image → plan complexe P × Q complété par des zéros → FFT
+  `ti_spectre_amplitude()`          log(1 + |F|) normalisé, quadrants permutés
+  `ti_fourier_spectre()`            spectre affichable d'une image
+  `ti_fourier_filtrage()`           passe-bas / passe-haut idéal, notch, rehaussement (I + k·PH)
+
+### Chapitre 5 : contours
+
+  Fonction                          Rôle
+  --------------------------------- ------------------------------------------------------------
+  `ti_gradient()`                   Gx, Gy pour `TI_ROBERTS`, `TI_PREWITT`, `TI_SOBEL`, `TI_ISOTROPE`
+  `ti_contours_gradient()`          |Gx|, |Gy|, norme euclidienne ou L1
+  `ti_direction_gradient()`         θ = atan2(Gy, Gx) codé sur [1, 255]
+  `ti_seuillage_gradient()`         contour si |G| ≥ S
+  `ti_derivee_simple()`             masques [−1 1] et [−1 0 1]
+  `ti_laplacien_valeurs()`          Laplacien 4 ou 8 voisins (valeurs signées)
+  `ti_laplacien()`                  image |∇²I|
+  `ti_rehaussement_laplacien()`     I − k·∇²I
+  `ti_passages_par_zero()`          changements de signe du Laplacien
+  `ti_suppression_non_maxima()`     amincissement des contours à 1 pixel
+  `ti_canny()`                      gaussien + Sobel + non-maxima + hystérésis
+  `ti_hough_accumulateur()`         votes dans l'espace (ρ, θ), ρ = x cos θ + y sin θ
+  `ti_hough_droites()`              détection complète + tracé des droites
+  `ti_hough_tracer_droite()`        trace une droite (ρ, θ)
+
+### Chapitre 6 : segmentation
+
+  Fonction                          Rôle
+  --------------------------------- ------------------------------------------------------------
+  `ti_seuillage()`                  g = 255 si f ≥ T
+  `ti_seuillage_multiple()`         n seuils → n + 1 classes
+  `ti_seuil_moyenne()`              T = niveau moyen
+  `ti_seuil_milieu()`               T = (max + min) / 2
+  `ti_otsu_histogramme()`           Otsu sur un histogramme
+  `ti_seuil_otsu()`                 Otsu sur une image
+  `ti_seuillage_otsu()`             seuillage avec le seuil d'Otsu (retourne T)
+  `ti_seuillage_local()`            Otsu par blocs, blocs homogènes classés globalement
+  `ti_kmeans()`                     k-moyennes sur les niveaux de gris
+  `ti_split_and_merge()`            division (quadtree) puis fusion, critère max − min ≤ seuil
+  `ti_croissance_region()`          croissance à partir de germes, |I − μ| ≤ seuil
+
+**Remarque sur Otsu.** La formule de la diapositive mélange h(i) et les
+intensités. La fonction implémente la version standard : on minimise
+σw² = P₁σ₁² + P₂σ₂², avec P = proportion de pixels de la classe et σ²
+la variance des niveaux de gris de la classe.
+
+### Chapitre 7 : images binaires
+
+  Fonction                                     Rôle
+  -------------------------------------------- -------------------------------------------------
+  `ti_distance_D4()` / `_D8()` / `_euclidienne()`   distances entre deux pixels
+  `ti_binariser()`                             objet = 255 (option d'inversion)
+  `ti_etiquetage()`                            composantes connexes V4 / V8 (table d'équivalence)
+  `ti_etiquetage_image()`                      étiquettes visualisables
+  `ti_erosion()` / `ti_dilatation()`           élément structurant croix (4) ou carré (8)
+  `ti_ouverture()` / `ti_fermeture()`          érosion puis dilatation, et l'inverse
+  `ti_gradient_interne()`                      A − (A ⊖ B)
+  `ti_gradient_externe()`                      (A ⊕ B) − A
+  `ti_gradient_morphologique()`                (A ⊕ B) − (A ⊖ B)
+  `ti_carte_distance()`                        carte D4 / D8 en deux balayages
+  `ti_seuillage_hysteresis()`                  seuils bas et haut, 8-connexité
+  `ti_code_freeman()`                          code de chaîne du contour, sens horaire
+  `ti_dessiner_freeman()`                      retrace un contour à partir de son code
+  `ti_squelette()`                             amincissement de Zhang-Suen
+
+La morphologie est écrite avec min/max. Sur une image 0/255 on obtient
+exactement les définitions binaires du cours, et la même fonction marche
+aussi sur des niveaux de gris.
+
+------------------------------------------------------------------------
+
+# 15. Application web (serveur C + front React)
+
+```
+serveur/serveur_ti.c   serveur HTTP en C pur (Winsock / POSIX), inclut traitement_image.h
+frontend/              application React (Vite)
+lancer.bat             compile le serveur et lance tout (Windows)
+```
+
+**Prérequis :** `gcc` (MinGW-w64 sous Windows) et Node.js 18 ou plus.
+
+**Lancement sous Windows :** double-cliquer sur `lancer.bat`, ou à la main :
+
+```
+cd serveur
+gcc -std=c11 -O2 -Wall -Wextra serveur_ti.c -o serveur_ti.exe -lws2_32 -lm
+serveur_ti.exe
+
+cd frontend          (dans un second terminal)
+npm install
+npm run dev          puis ouvrir http://localhost:5173
+```
+
+Sous Linux ou macOS, compiler avec
+`gcc -std=c11 -O2 serveur_ti.c -o serveur_ti -lm`.
+
+**Version sans Node à l'exécution :** `npm run build` dans `frontend/`,
+puis `serveur_ti.exe` seul sert l'application sur http://127.0.0.1:8080.
+
+**Protocole :** `POST /api/traiter?op=<nom>&largeur=W&hauteur=H&<paramètres>`.
+Le corps contient W × H octets de niveaux de gris, suivis de W × H octets
+si `image_b=1`. La réponse JSON contient :
+
+- l'image résultat en base64 ;
+- les histogrammes d'entrée et de sortie (`ti_calcul_histogramme`) ;
+- la luminance et les contrastes ;
+- une image secondaire (spectre, accumulateur de Hough) ;
+- les résultats propres à chaque algorithme (seuil d'Otsu, centres
+  k-means, code de Freeman, droites de Hough…).
+
+Le serveur n'écoute que sur 127.0.0.1.
 
 ------------------------------------------------------------------------
 
